@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auditoria Interna 17025</title>
+<meta name="claude:search" content="Aplicativo para conduzir auditorias internas pela ABNT NBR ISO/IEC 17025:2017 em laboratórios de calibração e ensaio. Checklist de todos os requisitos com descrição, evidências esperadas e documentos da Cgcre, parecer por requisito, anotações, fotos e arquivos de evidência, apontamentos de não conformidade, observação e oportunidade de melhoria, indicadores de atendimento e geração de relatório completo em Word ou HTML. Também chamado de checklist de auditoria ISO 17025 ou relatório de auditoria interna.">
+<meta name="theme-color" content="#0a2a7a">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="favicon-64.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Auditoria 17025">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b1330);--ink:light-dark(#0f1630,#e9edf8);--mut:light-dark(#4a5578,#a9b3d1);--navy:#0a2a7a;--nv:light-dark(#0a2a7a,#7fa2ff);--red:#d8232a;--card:light-dark(#f3f5fb,#121c42);--line:light-dark(#d5dbea,#26336a);--fld:light-dark(#ffffff,#0b1330);
+--C:#0f8a5f;--NC:#d8232a;--OBS:#c98a00;--OM:#2b6fd6;--NA:#7b8499}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 Manrope,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{line-height:1.1;margin:0;color:var(--nv)}
+button,input,select,textarea{font:inherit;font-size:16px;color:inherit}
+:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header.top{background:#fff;border-bottom:5px solid var(--navy);padding:10px max(3vw,14px);display:flex;gap:14px 24px;align-items:center;flex-wrap:wrap}
+header.top img{height:54px;width:auto;display:block}
+header.top .tt{flex:1;min-width:220px}
+header.top h1{font-size:clamp(20px,2.6vw,28px);color:#0a2a7a}
+header.top .sub{color:#3a4668;font-size:14px}
+.btn{min-height:44px;padding:8px 14px;border-radius:10px;border:2px solid var(--navy);background:transparent;color:var(--nv);font-weight:700;cursor:pointer;white-space:nowrap}
+.btn.p{background:var(--navy);color:#fff}
+.btn.r{border-color:var(--red);color:var(--red)}
+.btn.s{min-height:36px;padding:4px 10px;font-size:14px}
+.btn:disabled{opacity:.45;cursor:default}
+header.top .btn{color:#0a2a7a}
+main{padding:18px max(3vw,14px) 40px;max-width:1400px;margin:0 auto}
+.tabs{display:flex;gap:4px;border-bottom:2px solid var(--line);overflow-x:auto;margin:0 0 16px}
+.tabs button{flex:none;border:0;background:transparent;color:var(--mut);font-weight:700;padding:10px 14px;min-height:46px;border-bottom:4px solid transparent;margin-bottom:-2px;cursor:pointer}
+.tabs button[aria-selected=true]{color:var(--nv);border-bottom-color:var(--red)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+@media(max-width:860px){.grid2,.grid3{grid-template-columns:minmax(0,1fr)}}
+label.f{display:block;font-size:14px;font-weight:700;color:var(--mut);margin-bottom:4px}
+input.i,select.i,textarea.i{width:100%;border:2px solid var(--line);border-radius:10px;background:var(--fld);padding:9px 11px;min-height:44px}
+textarea.i{min-height:90px;resize:vertical;line-height:1.45}
+input.i:focus,select.i:focus,textarea.i:focus{border-color:var(--navy);outline:none}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.mut{color:var(--mut)}
+.small{font-size:14px}
+.note{font-size:14px;color:var(--mut);margin:6px 0 0}
+.pill{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:2px 10px;font-size:13px;font-weight:700;color:#fff}
+.dot{width:12px;height:12px;border-radius:50%;flex:none;border:2px solid var(--line);background:transparent}
+.st-C{background:var(--C);border-color:var(--C)}.st-NC{background:var(--NC);border-color:var(--NC)}.st-OBS{background:var(--OBS);border-color:var(--OBS)}.st-OM{background:var(--OM);border-color:var(--OM)}.st-NA{background:var(--NA);border-color:var(--NA)}
+dialog{border:0;border-radius:14px;padding:20px;max-width:min(560px,92vw);background:var(--bg);color:var(--ink);box-shadow:0 20px 60px rgba(0,0,0,.35)}
+dialog::backdrop{background:rgba(10,20,50,.45)}
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--navy);color:#fff;padding:10px 18px;border-radius:10px;font-weight:700;z-index:50;display:none;max-width:90vw}
+</style>
+<header class="top">
+ <img id="hlogo" src="logo.webp" alt="Parizotto Engenharia">
+ <div class="tt"><h1>Auditoria Interna — ABNT NBR ISO/IEC 17025:2017</h1><div class="sub" id="hsub">Checklist, evidências, apontamentos e relatório</div></div>
+ <button class="btn" id="bHome">Minhas auditorias</button>
+ <button class="btn" id="bCfg">Configurações</button>
+</header>
+<main id="app"><p class="mut">Carregando…</p></main>
+<dialog id="dlg"></dialog>
+<div class="toast" id="toast" role="status"></div>
+<input type="file" id="fAny" multiple hidden>
+<input type="file" id="fCam" accept="image/*" capture="environment" hidden>
+<input type="file" id="fImp" accept=".zip" hidden>
+<input type="file" id="fLogo" accept="image/*" hidden>
+
+<style>
+/* home */
+.alist{display:grid;gap:12px}
+.aitem{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center;background:var(--fld);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+.aitem h3{font-size:18px}
+.bar{height:10px;border-radius:6px;background:var(--line);overflow:hidden;display:flex}
+.bar i{display:block;height:100%}
+.hero{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:18px;align-items:center;margin-bottom:18px}
+@media(max-width:860px){.hero{grid-template-columns:minmax(0,1fr)}}
+.hero h2{font-size:clamp(24px,3vw,34px);margin-bottom:8px}
+.priv{border-left:5px solid var(--navy);background:var(--card);padding:12px 14px;border-radius:8px;font-size:15px}
+/* checklist */
+.ck{display:grid;grid-template-columns:330px minmax(0,1fr);gap:16px;align-items:start}
+@media(max-width:900px){.ck{grid-template-columns:minmax(0,1fr)}.side{max-height:42vh!important;position:static!important}}
+.side{position:sticky;top:8px;max-height:calc(100vh - 20px);overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px}
+.side .flt{display:grid;gap:8px;margin-bottom:8px}
+.side h4{margin:12px 6px 4px;font-size:13px;color:var(--mut);text-transform:none}
+.ri{display:flex;gap:8px;align-items:center;width:100%;text-align:left;border:0;background:transparent;padding:7px 8px;border-radius:8px;cursor:pointer;font-size:14px}
+.ri:hover{background:var(--fld)}
+.ri[aria-current=true]{background:var(--navy);color:#fff}
+.ri b{flex:none;min-width:52px}
+.ri .cnt{margin-left:auto;font-size:12px;opacity:.8}
+.req h2{font-size:clamp(20px,2.4vw,26px)}
+.req .sec{color:var(--mut);font-weight:700;font-size:14px}
+.req .desc{font-size:16.5px;margin:10px 0 0}
+.box{border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-top:14px;background:var(--fld)}
+.box h3{font-size:15px;margin-bottom:8px}
+.ev label{display:flex;gap:8px;align-items:flex-start;padding:4px 0;cursor:pointer}
+.ev input{width:20px;height:20px;margin-top:2px;flex:none;accent-color:var(--navy)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{border:1px solid var(--line);border-radius:8px;padding:3px 9px;font-size:13px;background:var(--card)}
+.verd{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px}
+@media(max-width:700px){.verd{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.verd button{min-height:52px;border-radius:10px;border:2px solid var(--line);background:var(--card);font-weight:800;cursor:pointer;font-size:14px;line-height:1.15;padding:4px}
+.verd button[aria-pressed=true]{color:#fff}
+.verd button[data-v=C][aria-pressed=true]{background:var(--C);border-color:var(--C)}
+.verd button[data-v=NC][aria-pressed=true]{background:var(--NC);border-color:var(--NC)}
+.verd button[data-v=OBS][aria-pressed=true]{background:var(--OBS);border-color:var(--OBS)}
+.verd button[data-v=OM][aria-pressed=true]{background:var(--OM);border-color:var(--OM)}
+.verd button[data-v=NA][aria-pressed=true]{background:var(--NA);border-color:var(--NA)}
+.verd button[data-v=""][aria-pressed=true]{background:var(--mut);border-color:var(--mut)}
+.drop{border:2px dashed var(--line);border-radius:12px;padding:14px;text-align:center;color:var(--mut);margin-top:10px}
+.drop.on{border-color:var(--navy);background:var(--card)}
+.files{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px;margin-top:12px}
+.fc{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--card);display:flex;flex-direction:column}
+.fc .th{aspect-ratio:4/3;background:var(--line);display:flex;align-items:center;justify-content:center;font-weight:800;color:var(--mut);cursor:pointer;overflow:hidden}
+.fc .th img{width:100%;height:100%;object-fit:cover}
+.fc .bd{padding:8px;display:grid;gap:6px;font-size:13px}
+.fc .bd input{min-height:36px;font-size:14px;padding:5px 8px}
+.fc .nm{overflow-wrap:anywhere;font-weight:700}
+.fc .ac{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.fc .ac label{display:flex;gap:4px;align-items:center;font-size:13px}
+.find{border-left:5px solid var(--line);background:var(--card);border-radius:8px;padding:10px 12px;margin-top:10px}
+.find.NC{border-left-color:var(--NC)}.find.OBS{border-left-color:var(--OBS)}.find.OM{border-left-color:var(--OM)}
+.nav2{display:flex;justify-content:space-between;gap:10px;margin-top:16px}
+/* indicators */
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:16px}
+@media(max-width:760px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+.kpi b{display:block;font-size:clamp(28px,4vw,42px);line-height:1.05;color:var(--nv)}
+.kpi span{font-size:14px;color:var(--mut)}
+.kpi.big{background:var(--navy);border-color:var(--navy)}.kpi.big b,.kpi.big span{color:#fff}
+.chrow{display:grid;grid-template-columns:220px minmax(0,1fr) 70px;gap:10px;align-items:center;margin:8px 0}
+@media(max-width:600px){.chrow{grid-template-columns:minmax(0,1fr) 60px}.chrow .bar{grid-column:1/-1;order:3}}
+.chrow .bar{height:20px;border-radius:6px}
+.legend{display:flex;flex-wrap:wrap;gap:12px;font-size:14px;margin:6px 0 10px}
+.legend span{display:flex;gap:6px;align-items:center}
+table.t{border-collapse:collapse;width:100%;background:var(--fld)}
+table.t th,table.t td{border-bottom:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+table.t th{background:var(--card);color:var(--nv);font-size:14px}
+.tw{overflow-x:auto;border:1px solid var(--line);border-radius:12px}
+/* report preview */
+.rep{background:#fff;color:#111;max-width:860px;margin:0 auto;padding:36px 44px;box-shadow:0 2px 18px rgba(0,0,0,.12);border-radius:6px;font-family:Calibri,Arial,sans-serif;font-size:14px;line-height:1.45}
+.rep h1{color:#0a2a7a;font-size:22px;text-align:center;margin:6px 0 2px}
+.rep h2{color:#0a2a7a;font-size:17px;margin:22px 0 8px;border-bottom:2px solid #0a2a7a;padding-bottom:3px}
+.rep h3{color:#0a2a7a;font-size:15px;margin:14px 0 6px}
+.rep table{border-collapse:collapse;width:100%;margin:6px 0 10px}
+.rep th,.rep td{border:1px solid #9aa3b5;padding:5px 7px;vertical-align:top;text-align:left}
+.rep th{background:#e6eaf3;color:#0a2a7a}
+.rep .kv td:first-child{width:32%;background:#f3f5fa;font-weight:700}
+.rep .imgs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:8px 0}
+.rep figure{margin:0;border:1px solid #c9cfdb;padding:6px;break-inside:avoid}
+.rep figure img{width:100%;height:auto;display:block}
+.rep figcaption{font-size:12px;color:#333;margin-top:4px}
+.rep .rh{display:flex;align-items:center;gap:16px;border-bottom:3px solid #0a2a7a;padding-bottom:10px}
+.rep .rh img{height:60px}
+.rep .rh div{flex:1;text-align:right;font-size:12px;color:#333}
+.rep .pb{break-after:page;height:0}
+.rep .sig{display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:50px;text-align:center}
+.rep .sig div{border-top:1px solid #333;padding-top:6px}
+.rep .bar{height:14px;border-radius:4px;background:#dde2ec}
+@media print{header.top,.tabs,.noprint,.toast{display:none!important}main{padding:0;max-width:none}.rep{box-shadow:none;padding:0;max-width:none}body{background:#fff}}
+</style>
+
+<script src="req.js"></script>
+<script src="jszip.min.js" defer></script>
+<script src="docx.js" defer></script>
+<script src="app.js" defer></script>
+<script>
+if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){window.addEventListener('load',()=>{navigator.serviceWorker.register('sw.js').catch(()=>{})})}
+</script>
+</body>
+</html>
