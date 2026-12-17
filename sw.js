@@ -1,7 +1,7 @@
 // Auditoria Interna 17025 – Parizotto Engenharia: cache para uso offline.
 // Ao publicar uma nova versão, altere o número abaixo.
-const CACHE = 'aud17025-v1';
-const FILES = ['./', './index.html', './app.js', './req.js', './manifest.webmanifest', './logo.webp',
+const CACHE = 'aud17025-v3';
+const FILES = ['./', './index.html', './app.js', './req.js', './nit12.js', './manifest.webmanifest', './logo.webp',
   './docx.js', './jszip.min.js',
   './icon-192.png', './icon-512.png', './maskable-512.png', './apple-touch-icon.png', './favicon-64.png'];
 self.addEventListener('install', e => {

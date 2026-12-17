@@ -1,5 +1,6 @@
 /* Auditoria Interna ABNT NBR ISO/IEC 17025:2017 — Parizotto Engenharia
-   Dados armazenados somente neste dispositivo (IndexedDB). */
+   Armazenamento: na nuvem do Claude (área privada do usuário) quando aberto como artefato no Claude;
+   no próprio aparelho (IndexedDB) quando instalado fora do Claude. */
 (() => {
 'use strict';
 const $ = id => document.getElementById(id);
@@ -43,6 +44,139 @@ const dbPut = (s, v, k) => tx(s, 'readwrite', st => req2p(k === undefined ? st.p
 const dbDel = (s, k) => tx(s, 'readwrite', st => req2p(st.delete(k)));
 const filesOf = aid => tx('files', 'readonly', st => req2p(st.index('audit').getAll(aid)));
 
+/* ---------------- armazenamento: nuvem do Claude ou aparelho ---------------- */
+let CLOUD = null;            // {db, assets, base}
+let CLOUD_NOTE = '';         // motivo de não usar a nuvem
+const CAPKEYS = Object.keys(CAPS);
+const lastResp = new Map();  // `${aid}/${cap}` -> json gravado
+let wq = Promise.resolve(), pend = 0, lastErr = '';
+const plain = o => JSON.parse(JSON.stringify(o));
+function cst() {
+  const el = $('cst'); if (!el) return;
+  if (!CLOUD) { el.textContent = 'Neste aparelho'; el.title = 'Os dados ficam no armazenamento deste navegador.'; el.dataset.s = 'loc'; return; }
+  if (lastErr) { el.textContent = '⚠ Erro ao salvar'; el.title = lastErr; el.dataset.s = 'err'; return; }
+  el.textContent = pend ? 'Salvando na nuvem…' : '☁ Salvo na nuvem'; el.title = 'Dados na nuvem do Claude, área privada da sua conta.'; el.dataset.s = pend ? 'sav' : 'ok';
+}
+function enqueue(fn) {
+  pend++; cst();
+  const p = wq.then(fn).then(v => { lastErr = ''; return v; }, e => { lastErr = (e && (e.message || e.code)) || 'erro'; throw e; }).finally(() => { pend--; cst(); });
+  wq = p.catch(() => {}); return p;
+}
+async function retry(fn) {
+  try { return await fn(); }
+  catch (e) { if (e && e.code === 'unavailable') { await new Promise(r => setTimeout(r, 700 + Math.random() * 900)); return fn(); } throw e; }
+}
+const errTxt = e => e && e.code === 'quota_exceeded' ? 'o espaço da nuvem deste app está cheio (' + (e.message || '') + '). Exclua auditorias antigas ou arquivos grandes.' : (e && (e.message || e.code)) || 'erro desconhecido';
+const audCol = () => CLOUD.db.doc(CLOUD.base + '/audits').collection('items');
+const respCol = aid => audCol().doc(aid).collection('resp');
+const fileCol = () => CLOUD.db.doc(CLOUD.base + '/files').collection('items');
+const kvDoc = k => CLOUD.db.doc(CLOUD.base + '/' + k);
+const metaOf = f => { const m = {...f}; delete m.blob; delete m._buf; return plain(m); };
+const kvT = {};
+const S = {
+  async listAudits() {
+    if (!CLOUD) return dbAll('audits');
+    const q = await retry(() => audCol().get()); return q.docs.map(d => plain(d.data()));
+  },
+  async getAudit(id) {
+    if (!CLOUD) return dbGet('audits', id);
+    const [h, r] = await Promise.all([retry(() => audCol().doc(id).get()), retry(() => respCol(id).get())]);
+    if (!h.exists) return null;
+    const a = plain(h.data()); delete a._s; a.resp = {};
+    for (const d of r.docs) { const o = (d.data() || {}).r || {}; Object.assign(a.resp, plain(o)); lastResp.set(id + '/' + d.id, JSON.stringify(o)); }
+    return a;
+  },
+  putAudit(a) {
+    if (!CLOUD) return dbPut('audits', a);
+    const snap = plain(a);
+    return enqueue(async () => {
+      const g = {}; for (const [id, v] of Object.entries(snap.resp || {})) (g[capOf(id)] ||= {})[id] = v;
+      for (const k of new Set([...CAPKEYS, ...Object.keys(g)])) {
+        const o = g[k] || {}, js = JSON.stringify(o), key = snap.id + '/' + k;
+        if (lastResp.get(key) === js || (!lastResp.has(key) && js === '{}')) continue;
+        await retry(() => respCol(snap.id).doc(k).set({r: o})); lastResp.set(key, js);
+      }
+      const h = {...snap}; delete h.resp; const st = stats(snap); h._s = {c: st.c, f: st.f, pct: st.pct, prog: st.prog, total: st.total};
+      await retry(() => audCol().doc(snap.id).set(h));
+    });
+  },
+  async delAudit(id) {
+    const fs = await S.filesOf(id);
+    for (const f of fs) await S.delFile(f);
+    if (!CLOUD) return dbDel('audits', id);
+    return enqueue(async () => {
+      for (const k of CAPKEYS) { await retry(() => respCol(id).doc(k).delete()); lastResp.delete(id + '/' + k); }
+      await retry(() => audCol().doc(id).delete());
+    });
+  },
+  async filesOf(aid) {
+    if (!CLOUD) return filesOf(aid);
+    const q = await retry(() => fileCol().where('auditId', '==', aid).get());
+    const out = q.docs.map(d => plain(d.data()));
+    for (const f of out) if (f.local && DB) { try { const l = await dbGet('files', f.id); if (l && l.blob) f.blob = l.blob; } catch (e) {} }
+    return out;
+  },
+  async putFile(rec) {           // arquivo novo, com rec.blob
+    if (!CLOUD) return dbPut('files', rec);
+    let up = null, why = '';
+    if (CLOUD.assets) { try { up = await retry(() => CLOUD.assets.upload(rec.blob)); } catch (e) { why = e && e.code === 'unsupported_type' ? 'tipo de arquivo não aceito pela nuvem' : errTxt(e); } }
+    else why = 'envio de arquivos para a nuvem indisponível nesta visualização';
+    if (up) { rec.assetId = up.id; rec.url = up.url; rec.local = false; }
+    else {
+      if (!DB) throw new Error(why + ', e este navegador não permite guardá-lo localmente');
+      rec.local = true; await dbPut('files', rec);
+      toast(`"${rec.name}": ${why}. Ficou guardado só neste navegador — para tê-lo em qualquer computador, salve-o em PDF e anexe de novo.`, 8000);
+    }
+    const m = metaOf(rec); return enqueue(() => retry(() => fileCol().doc(rec.id).set(m)));
+  },
+  putFileMeta(f) {
+    if (!CLOUD) return dbPut('files', f);
+    const m = metaOf(f); return enqueue(() => retry(() => fileCol().doc(f.id).set(m)));
+  },
+  async delFile(f) {
+    if (!CLOUD) return dbDel('files', f.id);
+    if (f.assetId && CLOUD.assets) { try { await CLOUD.assets.delete(f.assetId); } catch (e) {} }
+    if (f.local && DB) { try { await dbDel('files', f.id); } catch (e) {} }
+    return enqueue(() => retry(() => fileCol().doc(f.id).delete()));
+  },
+  async getKV(k) {
+    if (!CLOUD) return dbGet('kv', k);
+    const d = await retry(() => kvDoc(k).get());
+    if (d.exists) return plain((d.data() || {}).v);
+    if (!d.metadata.fromCache && DB) {    // primeira vez na nuvem: aproveita o que já existia neste navegador
+      const loc = await dbGet('kv', k).catch(() => undefined);
+      if (loc) { enqueue(() => retry(() => kvDoc(k).set({v: plain(loc)}))); return loc; }
+    }
+    return undefined;
+  },
+  putKV(k, v, now) {
+    if (!CLOUD) return dbPut('kv', v, k);
+    clearTimeout(kvT[k]);
+    const go = () => { const val = plain(v); return enqueue(() => retry(() => kvDoc(k).set({v: val}))).catch(e => toast('Erro ao salvar na nuvem: ' + errTxt(e), 6000)); };
+    if (now) return go(); kvT[k] = setTimeout(go, 700);
+  }
+};
+async function blobOf(f) {
+  if (f.blob) return f.blob;
+  if (f.assetId) { try { const r = await fetch(f.url || '/_blob/' + f.assetId); if (r.ok) { f.blob = await r.blob(); return f.blob; } } catch (e) {} return null; }
+  if (DB) { try { const l = await dbGet('files', f.id); if (l && l.blob) { f.blob = l.blob; return f.blob; } } catch (e) {} }
+  return null;
+}
+async function initCloud() {
+  if (!(window.claude && typeof window.claude.use === 'function')) return;
+  $('app').innerHTML = '<div class="card mut">Conectando à nuvem do Claude…</div>';
+  const limit = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('tempo esgotado')), ms))]);
+  try {
+    const [db, assets, user] = await limit(Promise.all([claude.use('db'), claude.use('assets'), claude.use('user')]), 15000);
+    if (!db || !user) { CLOUD_NOTE = 'a nuvem do Claude não está disponível nesta visualização (é preciso estar conectado à sua conta)'; return; }
+    const id = await limit(user.id(), 10000);
+    if (!id) { CLOUD_NOTE = 'não foi possível identificar sua conta do Claude'; return; }
+    const base = 'data/users/' + id;
+    await limit(db.doc(base + '/cfg').get(), 15000);
+    CLOUD = {db, assets, base};
+  } catch (e) { CLOUD_NOTE = 'não foi possível conectar à nuvem do Claude (' + errTxt(e) + ')'; }
+}
+
 /* ---------------- state ---------------- */
 let A = null;             // current audit
 let FILES = [];           // files metadata of current audit (with blob)
@@ -50,7 +184,7 @@ let LIB = {texts: {}};    // official texts library
 let CFG = {};             // settings
 let view = 'home', tab = 'dados', curReq = REQ[0].id, ckFilter = {q: '', st: 'all'};
 const urls = new Map();
-const urlOf = f => { if (!f.blob) return ''; if (!urls.has(f.id)) urls.set(f.id, URL.createObjectURL(f.blob)); return urls.get(f.id); };
+const urlOf = f => { if (!f.blob) return f.assetId ? (f.url || '/_blob/' + f.assetId) : ''; if (!urls.has(f.id)) urls.set(f.id, URL.createObjectURL(f.blob)); return urls.get(f.id); };
 
 const DEF_CFG = {auditor: 'Ricardo Henrique Parizotto', titulo: 'Engenheiro de Produção / Eletricista / Segurança do Trabalho', empresa: 'Parizotto Engenharia', email: 'engenharia.parizotto@gmail.com', qualif: '', cidade: '', formCode: ''};
 function newAudit() {
@@ -77,8 +211,8 @@ let saveT;
 function save(now) {
   if (!A) return; A.updated = Date.now();
   clearTimeout(saveT);
-  const go = () => dbPut('audits', A).catch(e => toast('Erro ao salvar: ' + e.message, 5000));
-  if (now) return go(); saveT = setTimeout(go, 400);
+  const go = () => Promise.resolve(S.putAudit(A)).catch(e => toast('Erro ao salvar: ' + errTxt(e), 6000));
+  if (now) return go(); saveT = setTimeout(go, CLOUD ? 900 : 400);
 }
 
 /* ---------------- stats ---------------- */
@@ -109,7 +243,7 @@ async function shrink(blob, max = 1600, q = .82) {
 }
 async function addFiles(list, ctx) {
   if (!list || !list.length) return;
-  let n = 0;
+  let n = 0; if (CLOUD) toast('Enviando para a nuvem…', 20000);
   for (const file of list) {
     try {
       const isImg = /^image\/(png|jpe?g|webp|gif|bmp|heic|heif)/i.test(file.type) || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name);
@@ -118,8 +252,8 @@ async function addFiles(list, ctx) {
         try { const s = await shrink(file); rec.blob = s.blob; rec.w = s.w; rec.h = s.h; rec.img = true; rec.type = 'image/jpeg'; rec.size = s.blob.size; if (!/\.jpe?g$/i.test(rec.name)) rec.name = rec.name.replace(/\.[^.]+$/, '') + '.jpg'; }
         catch (e) { rec.blob = file; }
       } else rec.blob = file;
-      await dbPut('files', rec); FILES.push(rec); n++;
-    } catch (e) { toast('Não foi possível adicionar ' + file.name + ': ' + e.message, 5000); }
+      await S.putFile(rec); FILES.push(rec); n++;
+    } catch (e) { toast('Não foi possível adicionar ' + (file.name || 'o arquivo') + ': ' + errTxt(e), 7000); }
   }
   if (n) { toast(n === 1 ? 'Evidência adicionada.' : n + ' evidências adicionadas.'); save(); render(); }
 }
@@ -135,7 +269,7 @@ document.addEventListener('paste', e => {
   if (!ctx) { toast('Abra um requisito no checklist para colar o print como evidência.'); return; }
   e.preventDefault(); addFiles(items.map(i => i.getAsFile()).filter(Boolean), ctx);
 });
-async function delFile(id) { await dbDel('files', id); FILES = FILES.filter(f => f.id !== id); for (const r of Object.values(A.resp)) for (const f of r.finds || []) f.ev = (f.ev || []).filter(x => x !== id); for (const s of A.services) s.files = (s.files || []).filter(x => x !== id); if (urls.has(id)) { URL.revokeObjectURL(urls.get(id)); urls.delete(id); } save(); render(); }
+async function delFile(id) { const fx = FILES.find(f => f.id === id); if (fx) { try { await S.delFile(fx); } catch (e) { toast('Erro ao excluir: ' + errTxt(e), 6000); return; } } FILES = FILES.filter(f => f.id !== id); for (const r of Object.values(A.resp)) for (const f of r.finds || []) f.ev = (f.ev || []).filter(x => x !== id); for (const s of A.services) s.files = (s.files || []).filter(x => x !== id); if (urls.has(id)) { URL.revokeObjectURL(urls.get(id)); urls.delete(id); } save(); render(); }
 async function saveBlob(name, blob) {
   try {
     const dl = window.claude && typeof window.claude.use === 'function' ? await window.claude.use('downloads') : null;
@@ -143,9 +277,10 @@ async function saveBlob(name, blob) {
   } catch (e) { if (e && e.code === 'declined') { toast('Download cancelado.'); return; } }
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000); toast('Download iniciado.');
 }
-function openFile(f) {
-  if (f.img) { dialog(`<h3>${esc(f.caption || f.name)}</h3><img src="${urlOf(f)}" alt="" style="max-width:100%;max-height:70vh;display:block;margin:10px auto"><div class="row" style="justify-content:flex-end"><button class="btn" data-x="dl">Baixar</button><button class="btn p" data-x="close">Fechar</button></div>`, {dl: () => saveBlob(f.name, f.blob)}); return; }
-  saveBlob(f.name, f.blob);
+async function openFile(f) {
+  const miss = () => toast('Este arquivo foi anexado em outro computador e, por não ser aceito pela nuvem, ficou guardado só lá.', 7000);
+  if (f.img && urlOf(f)) { dialog(`<h3>${esc(f.caption || f.name)}</h3><img src="${urlOf(f)}" alt="" style="max-width:100%;max-height:70vh;display:block;margin:10px auto"><div class="row" style="justify-content:flex-end"><button class="btn" data-x="dl">Baixar</button><button class="btn p" data-x="close">Fechar</button></div>`, {dl: async () => { const b = await blobOf(f); if (b) saveBlob(f.name, b); else miss(); }}); return; }
+  const b = await blobOf(f); if (b) saveBlob(f.name, b); else miss();
 }
 
 /* ---------------- dialog ---------------- */
@@ -169,13 +304,21 @@ function render() {
 
 async function renderHome(app) {
   $('hsub').textContent = 'Checklist, evidências, apontamentos e relatório';
-  const list = (await dbAll('audits')).sort((a, b) => b.updated - a.updated);
+  let list;
+  try { list = (await S.listAudits()).sort((a, b) => b.updated - a.updated); }
+  catch (e) { app.innerHTML = `<div class="card">Não foi possível ler as auditorias da nuvem: ${esc(errTxt(e))}. Tente recarregar a página.</div>`; return; }
+  let pendLoc = [];
+  if (CLOUD && DB) { try { const mig = (await dbGet('kv', 'migrated')) || []; const hid = (await dbGet('kv', 'migHide')) || false; if (!hid) pendLoc = (await dbAll('audits')).filter(a => !mig.includes(a.id)); } catch (e) {} }
+  const privTxt = CLOUD
+    ? `<b>Onde ficam os dados:</b> na nuvem do Claude, numa área privada da sua conta — nem quem receber o link do artefato vê suas auditorias. Você abre as mesmas auditorias em qualquer computador em que entrar com a sua conta. Fotos, imagens e PDFs vão para a nuvem; arquivos de outros tipos (Word, Excel, .zip…) não são aceitos por ela e ficam guardados só no navegador em que foram anexados — para tê-los em todo lugar, salve-os em PDF antes de anexar. Não edite a mesma auditoria em dois computadores ao mesmo tempo.`
+    : `<b>Confidencialidade:</b> as auditorias, fotos e arquivos ficam gravados somente neste aparelho, no armazenamento do navegador. Nada é enviado para a internet. Para levar uma auditoria para outro aparelho ou guardar uma cópia, use <b>Exportar backup</b>.${CLOUD_NOTE ? `<br><span style="color:var(--NC)">Nuvem do Claude: ${esc(CLOUD_NOTE)}. Salvando neste aparelho.</span>` : ''}`;
   app.innerHTML = `<section class="hero"><div><h2>Auditorias internas pela ABNT NBR ISO/IEC 17025:2017</h2>
   <p>${REQ.length} itens de verificação (seções 4 a 8 e documentos da Cgcre), cada um com descrição, evidências esperadas e documentos de referência. Registre o parecer, suas anotações, fotos e arquivos de evidência, e gere o relatório completo.</p>
   <div class="row"><button class="btn p" id="bNew">Nova auditoria</button><button class="btn" id="bImp">Importar backup (.zip)</button></div></div>
-  <div class="priv"><b>Confidencialidade:</b> as auditorias, fotos e arquivos ficam gravados somente neste aparelho, no armazenamento do navegador. Nada é enviado para a internet. Para levar uma auditoria para outro aparelho ou guardar uma cópia, use <b>Exportar backup</b>.</div></section>
+  <div class="priv">${privTxt}</div></section>
+  ${pendLoc.length ? `<div class="card" style="margin-bottom:16px;border-left:4px solid var(--OM)"><b>${pendLoc.length} auditoria(s) salva(s) só neste navegador</b> (feitas antes de ativar a nuvem): ${pendLoc.map(a => esc(a.h.num + (a.h.lab ? ' — ' + a.h.lab : ''))).join('; ')}.<div class="row" style="margin-top:10px"><button class="btn p s" id="bMig">Enviar para a nuvem</button><button class="btn s" id="bMigHide">Não mostrar mais</button></div></div>` : ''}
   <h2 style="font-size:22px;margin-bottom:10px">Minhas auditorias (${list.length})</h2>
-  <div class="alist">${list.length ? list.map(a => { const s = stats(a); return `<div class="aitem"><div><h3>${esc(a.h.num)} — ${esc(a.h.lab || 'laboratório não informado')}</h3>
+  <div class="alist">${list.length ? list.map(a => { const s = a.resp ? stats(a) : (a._s || stats({resp: {}})); return `<div class="aitem"><div><h3>${esc(a.h.num)} — ${esc(a.h.lab || 'laboratório não informado')}</h3>
    <div class="small mut">${esc(a.h.periodo || 'período não informado')} · atualizado em ${new Date(a.updated).toLocaleString('pt-BR')}</div>
    <div class="row small" style="margin:6px 0">Avaliado: <b>${pctTxt(s.prog)}</b> · Atendimento: <b>${pctTxt(s.pct)}</b> · NC ${s.f.NC} · OBS ${s.f.OBS} · OM ${s.f.OM}</div>${stackBar(s.c, s.total)}</div>
    <div class="row"><button class="btn p" data-open="${a.id}">Abrir</button><button class="btn s" data-exp="${a.id}">Exportar backup</button><button class="btn s" data-dup="${a.id}">Duplicar</button><button class="btn s r" data-del="${a.id}">Excluir</button></div></div>`; }).join('')
@@ -184,10 +327,29 @@ async function renderHome(app) {
   $('bImp').onclick = () => { $('fImp').value = ''; $('fImp').click(); };
   app.querySelectorAll('[data-open]').forEach(b => b.onclick = () => openAudit(b.dataset.open));
   app.querySelectorAll('[data-exp]').forEach(b => b.onclick = () => exportZip(b.dataset.exp));
-  app.querySelectorAll('[data-dup]').forEach(b => b.onclick = async () => { const a = await dbGet('audits', b.dataset.dup); const n = JSON.parse(JSON.stringify(a)); n.id = uid(); n.created = n.updated = Date.now(); n.h.num += ' (cópia)'; for (const r of Object.values(n.resp)) { r.finds = (r.finds || []).map(f => ({...f, ev: []})); } n.services = n.services.map(s => ({...s, files: []})); await dbPut('audits', n); toast('Auditoria duplicada (sem os arquivos de evidência).'); render(); });
-  app.querySelectorAll('[data-del]').forEach(b => b.onclick = () => confirmBox('Excluir esta auditoria e todas as suas evidências deste aparelho? Esta ação não pode ser desfeita. Se quiser guardar uma cópia, exporte o backup antes.', 'Excluir', async () => { const fs = await filesOf(b.dataset.del); await tx('files', 'readwrite', st => fs.forEach(f => st.delete(f.id))); await dbDel('audits', b.dataset.del); toast('Auditoria excluída.'); render(); }));
+  if ($('bMig')) $('bMig').onclick = () => migrate(pendLoc);
+  if ($('bMigHide')) $('bMigHide').onclick = async () => { await dbPut('kv', true, 'migHide'); render(); };
+  app.querySelectorAll('[data-dup]').forEach(b => b.onclick = async () => { const a = await S.getAudit(b.dataset.dup); const n = JSON.parse(JSON.stringify(a)); n.id = uid(); n.created = n.updated = Date.now(); n.h.num += ' (cópia)'; for (const r of Object.values(n.resp)) { r.finds = (r.finds || []).map(f => ({...f, ev: []})); } n.services = n.services.map(s => ({...s, files: []})); await S.putAudit(n); toast('Auditoria duplicada (sem os arquivos de evidência).'); render(); });
+  app.querySelectorAll('[data-del]').forEach(b => b.onclick = () => confirmBox(`Excluir esta auditoria e todas as suas evidências ${CLOUD ? 'da nuvem (em todos os computadores)' : 'deste aparelho'}? Esta ação não pode ser desfeita. Se quiser guardar uma cópia, exporte o backup antes.`, 'Excluir', async () => { try { await S.delAudit(b.dataset.del); toast('Auditoria excluída.'); } catch (e) { toast('Erro ao excluir: ' + errTxt(e), 6000); } render(); }));
 }
-async function openAudit(id) { A = await dbGet('audits', id); FILES = await filesOf(id); view = 'audit'; tab = 'check'; curReq = REQ[0].id; render(); window.scrollTo(0, 0); }
+async function migrate(list) {
+  const b = $('bMig'); if (b) { b.disabled = true; b.textContent = 'Enviando…'; }
+  const mig = (await dbGet('kv', 'migrated')) || []; let ok = 0;
+  for (const a0 of list) {
+    try {
+      const a = plain(a0); const old = a.id;
+      if (await S.getAudit(a.id)) { a.id = uid(); a.h.num += ' (deste navegador)'; }
+      for (const f of await filesOf(old)) { const rec = {...f, auditId: a.id}; await S.putFile(rec); }
+      await S.putAudit(a); mig.push(old); await dbPut('kv', mig, 'migrated'); ok++;
+    } catch (e) { toast('Erro ao enviar ' + (a0.h.num || '') + ': ' + errTxt(e), 7000); }
+  }
+  if (ok) toast(ok + ' auditoria(s) enviada(s) para a nuvem. As cópias locais continuam neste navegador.', 6000);
+  render();
+}
+async function openAudit(id) {
+  $('app').innerHTML = '<div class="card mut">Abrindo auditoria…</div>';
+  try { A = await S.getAudit(id); FILES = await S.filesOf(id); } catch (e) { toast('Erro ao abrir: ' + errTxt(e), 6000); view = 'home'; A = null; render(); return; }
+  if (!A) { toast('Auditoria não encontrada.'); view = 'home'; render(); return; } view = 'audit'; tab = 'check'; curReq = REQ[0].id; render(); window.scrollTo(0, 0); }
 
 function renderCfg(app) {
   $('hsub').textContent = 'Configurações';
@@ -196,19 +358,19 @@ function renderCfg(app) {
    ${[['auditor', 'Nome do auditor líder'], ['titulo', 'Formação / titulação'], ['empresa', 'Empresa auditora'], ['email', 'E-mail'], ['cidade', 'Cidade (local de assinatura do relatório)'], ['formCode', 'Código do formulário do relatório (ex.: FG-16 Rev. 03)']].map(([k, l]) => `<div><label class="f" for="c_${k}">${l}</label><input class="i" id="c_${k}" data-c="${k}" value="${esc(CFG[k] || '')}"></div>`).join('')}
   </div><div style="margin-top:12px"><label class="f" for="c_qualif">Qualificação do auditor (aparece no relatório)</label><textarea class="i" id="c_qualif" data-c="qualif" rows="6" placeholder="Formação, cursos de interpretação da 17025, auditoria interna (ABNT NBR ISO 19011), incerteza de medição, experiência…">${esc(CFG.qualif || '')}</textarea></div>
   <div class="row" style="margin-top:12px"><div><b>Logotipo do relatório:</b> <img src="${CFG.logo || $('hlogo').src}" alt="" style="height:44px;vertical-align:middle;margin-left:8px;background:#fff;padding:2px;border-radius:4px"></div><button class="btn s" id="bLogo">Trocar logotipo</button>${CFG.logo ? '<button class="btn s" id="bLogoR">Usar o logotipo padrão</button>' : ''}</div>
-  <p class="note">Esses dados preenchem automaticamente as novas auditorias. Ficam gravados só neste aparelho.</p></div>
+  <p class="note">Esses dados preenchem automaticamente as novas auditorias. ${CLOUD ? 'Ficam gravados na nuvem do Claude e valem em qualquer computador.' : 'Ficam gravados só neste aparelho.'}</p></div>
   <h2 style="margin:20px 0 10px">Textos oficiais da norma</h2>
-  <div class="card"><p>Os requisitos do app trazem uma descrição resumida, redigida pela Parizotto Engenharia. O texto oficial da ABNT NBR ISO/IEC 17025 é protegido por direitos autorais da ABNT; você pode colá-lo, a partir do seu exemplar licenciado, no campo <b>Texto oficial</b> de cada requisito no checklist. Ele fica salvo neste aparelho e aparece em todas as auditorias.</p>
+  <div class="card"><p>Os requisitos do app trazem uma descrição resumida, redigida pela Parizotto Engenharia. O texto oficial da ABNT NBR ISO/IEC 17025 é protegido por direitos autorais da ABNT; você pode colá-lo, a partir do seu exemplar licenciado, no campo <b>Texto oficial</b> de cada requisito no checklist. Ele fica salvo ${CLOUD ? 'na sua área privada da nuvem do Claude' : 'neste aparelho'} e aparece em todas as auditorias.</p>
   <p class="mut small">Textos oficiais cadastrados: <b>${Object.values(LIB.texts).filter(Boolean).length}</b> de ${REQ.length}.</p>
   <div class="row"><button class="btn s" id="bTxtExp">Exportar textos (.json)</button><button class="btn s" id="bTxtImp">Importar textos (.json)</button></div><input type="file" id="fTxt" accept=".json" hidden></div>`;
-  app.querySelectorAll('[data-c]').forEach(el => el.oninput = () => { CFG[el.dataset.c] = el.value; dbPut('kv', CFG, 'cfg'); });
+  app.querySelectorAll('[data-c]').forEach(el => el.oninput = () => { CFG[el.dataset.c] = el.value; S.putKV('cfg', CFG); });
   $('bLogo').onclick = () => { $('fLogo').value = ''; $('fLogo').click(); };
-  if ($('bLogoR')) $('bLogoR').onclick = () => { delete CFG.logo; dbPut('kv', CFG, 'cfg'); render(); };
+  if ($('bLogoR')) $('bLogoR').onclick = () => { delete CFG.logo; S.putKV('cfg', CFG, true); render(); };
   $('bTxtExp').onclick = () => saveBlob('textos-oficiais-17025.json', new Blob([JSON.stringify(LIB.texts, null, 1)], {type: 'application/json'}));
   $('bTxtImp').onclick = () => { $('fTxt').value = ''; $('fTxt').click(); };
-  $('fTxt').onchange = async e => { try { const o = JSON.parse(await e.target.files[0].text()); let n = 0; for (const [k, v] of Object.entries(o)) if (REQ.some(r => r.id === k) && typeof v === 'string') { LIB.texts[k] = v; n++; } await dbPut('kv', LIB, 'lib'); toast(n + ' textos importados.'); render(); } catch (err) { toast('Arquivo inválido: ' + err.message, 5000); } };
+  $('fTxt').onchange = async e => { try { const o = JSON.parse(await e.target.files[0].text()); let n = 0; for (const [k, v] of Object.entries(o)) if (REQ.some(r => r.id === k) && typeof v === 'string') { LIB.texts[k] = v; n++; } await S.putKV('lib', LIB, true); toast(n + ' textos importados.'); render(); } catch (err) { toast('Arquivo inválido: ' + err.message, 5000); } };
 }
-$('fLogo').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const s = await shrink(f, 600, .9); const r = new FileReader(); r.onload = () => { CFG.logo = r.result; dbPut('kv', CFG, 'cfg'); render(); }; r.readAsDataURL(s.blob); } catch (err) { toast('Imagem inválida.'); } };
+$('fLogo').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const s = await shrink(f, 600, .9); const r = new FileReader(); r.onload = () => { CFG.logo = r.result; S.putKV('cfg', CFG, true); render(); }; r.readAsDataURL(s.blob); } catch (err) { toast('Imagem inválida.'); } };
 
 /* ---- Dados ---- */
 function fld(k, label, type = 'text', opts) {
@@ -267,7 +429,7 @@ function renderCheck(p) {
    <div class="sec">${esc(r.s)} · item ${idx + 1} de ${REQ.length}</div>
    <h2>${esc(r.id)} — ${esc(r.t)}</h2>
    <p class="desc">${esc(r.d)}</p>
-   <details class="box" ${LIB.texts[r.id] ? '' : ''}><summary><b>Texto oficial da norma</b> <span class="mut small">${LIB.texts[r.id] ? '(cadastrado)' : '(opcional — cole do seu exemplar licenciado)'}</span></summary><textarea class="i" id="offT" rows="5" style="margin-top:8px" placeholder="Cole aqui o texto do requisito. Fica salvo neste aparelho para todas as auditorias.">${esc(LIB.texts[r.id] || '')}</textarea></details>
+   <details class="box" ${LIB.texts[r.id] ? '' : ''}><summary><b>Texto oficial da norma</b> <span class="mut small">${LIB.texts[r.id] ? '(cadastrado)' : '(opcional — cole do seu exemplar licenciado)'}</span></summary><textarea class="i" id="offT" rows="5" style="margin-top:8px" placeholder="Cole aqui o texto do requisito. Fica salvo para todas as auditorias.">${esc(LIB.texts[r.id] || '')}</textarea></details>
    <div class="box ev"><h3>Evidências esperadas (marque as verificadas)</h3>${r.e.map((e, i) => `<label><input type="checkbox" data-ev="${i}" ${st.ev[i] ? 'checked' : ''}> <span>${esc(e)}</span></label>`).join('')}
     ${r.r.length ? `<div style="margin-top:8px"><span class="small mut">Documentos de referência:</span><div class="chips" style="margin-top:4px">${r.r.map(d => `<span class="chip" title="${esc(DOCS[d] || '')}">${esc(d)}${DOCS[d] && DOCS[d].startsWith('Rev') ? ' ' + esc(DOCS[d].split(' — ')[0]) : ''}</span>`).join('')}</div></div>` : ''}</div>
    <div class="box"><h3>Parecer do auditor</h3><div class="verd" role="group" aria-label="Parecer">${['C', 'NC', 'OBS', 'OM', 'NA', ''].map(v => `<button data-v="${v}" aria-pressed="${st.st === v}">${ST[v]}</button>`).join('')}</div></div>
@@ -285,7 +447,7 @@ function renderCheck(p) {
   $('ckq').oninput = e => { ckFilter.q = e.target.value; const pos = e.target.selectionStart; renderCheck(p); const q = $('ckq'); q.focus(); q.setSelectionRange(pos, pos); };
   $('cks').onchange = e => { ckFilter.st = e.target.value; renderCheck(p); };
   p.querySelectorAll('[data-r]').forEach(b => b.onclick = () => { curReq = b.dataset.r; renderCheck(p); if (innerWidth < 900) document.querySelector('.req').scrollIntoView(); });
-  $('offT').oninput = e => { LIB.texts[r.id] = e.target.value; clearTimeout(renderCheck._t); renderCheck._t = setTimeout(() => dbPut('kv', LIB, 'lib'), 400); };
+  $('offT').oninput = e => { LIB.texts[r.id] = e.target.value; clearTimeout(renderCheck._t); renderCheck._t = setTimeout(() => S.putKV('lib', LIB, true), 600); };
   p.querySelectorAll('[data-ev]').forEach(c => c.onchange = () => { st.ev[c.dataset.ev] = c.checked; save(); });
   p.querySelectorAll('.verd button').forEach(b => b.onclick = () => { st.st = b.dataset.v; save(); renderCheck(p); });
   $('notes').oninput = e => { st.notes = e.target.value; save(); };
@@ -302,29 +464,83 @@ function renderCheck(p) {
 }
 function fileCard(f) {
   const ext = (f.name.split('.').pop() || 'arq').toUpperCase().slice(0, 5);
-  return `<div class="fc"><div class="th" data-of="${f.id}" title="Abrir">${f.img ? `<img src="${urlOf(f)}" alt="">` : esc(ext)}</div><div class="bd"><div class="nm">${esc(f.name)}</div><div class="mut">${fmtSize(f.size)}</div>
+  return `<div class="fc"><div class="th" data-of="${f.id}" title="Abrir">${f.img ? `<img src="${urlOf(f)}" alt="">` : esc(ext)}</div><div class="bd"><div class="nm">${esc(f.name)}</div><div class="mut">${fmtSize(f.size)}${CLOUD && f.local ? (f.blob ? ' · <b title="Tipo não aceito pela nuvem">só neste navegador</b>' : ' · <b style="color:var(--NC)">guardado em outro computador</b>') : ''}</div>
    <input class="i" data-cap="${f.id}" placeholder="Legenda para o relatório" value="${esc(f.caption)}">
    <div class="ac"><label><input type="checkbox" data-rp="${f.id}" ${f.rep ? 'checked' : ''}> No relatório</label><button class="btn s r" data-dfl="${f.id}" style="margin-left:auto">Excluir</button></div></div></div>`;
 }
 function bindFileCards(p) {
   p.querySelectorAll('[data-of]').forEach(b => b.onclick = () => openFile(FILES.find(f => f.id === b.dataset.of)));
-  p.querySelectorAll('[data-cap]').forEach(i => i.oninput = () => { const f = FILES.find(x => x.id === i.dataset.cap); f.caption = i.value; clearTimeout(i._t); i._t = setTimeout(() => dbPut('files', f), 400); });
-  p.querySelectorAll('[data-rp]').forEach(c => c.onchange = () => { const f = FILES.find(x => x.id === c.dataset.rp); f.rep = c.checked; dbPut('files', f); });
+  p.querySelectorAll('[data-cap]').forEach(i => i.oninput = () => { const f = FILES.find(x => x.id === i.dataset.cap); f.caption = i.value; clearTimeout(i._t); i._t = setTimeout(() => S.putFileMeta(f), 600); });
+  p.querySelectorAll('[data-rp]').forEach(c => c.onchange = () => { const f = FILES.find(x => x.id === c.dataset.rp); f.rep = c.checked; S.putFileMeta(f); });
   p.querySelectorAll('[data-dfl]').forEach(b => b.onclick = () => confirmBox('Excluir este arquivo de evidência?', 'Excluir', () => delFile(b.dataset.dfl)));
 }
 
 /* ---- Serviços acompanhados ---- */
-const SVF = [['area', 'Área / grupo de serviço'], ['item', 'Item calibrado / ensaiado (e pontos)'], ['proc', 'Procedimento (código e revisão)'], ['inst', 'Tipo de instalação'], ['tec', 'Técnicos envolvidos'], ['equip', 'Padrões / equipamentos utilizados (identificação e validade)'], ['regs', 'Registros gerados (certificado/relatório, planilha)'], ['data', 'Data'], ['aud', 'Auditado por']];
+const INST = ['Permanente', 'Móvel', 'Cliente'];
+const INST_L = {Permanente: 'Instalações permanentes', 'Móvel': 'Instalações móveis', Cliente: 'Instalações do cliente'};
+const NIT = window.NIT12 || {g: [], s: {}};
+const nitG = name => (NIT.g.find(x => x[1] === name) || [])[0];
+function normSvc(s) {            // compatibilidade com auditorias antigas (campos de texto únicos)
+  if (!Array.isArray(s.tecs)) s.tecs = s.tec ? [s.tec] : [''];
+  if (!Array.isArray(s.pads)) s.pads = s.equip ? [{ident: '', desc: s.equip, cert: '', val: '', lab: ''}] : [{ident: '', desc: '', cert: '', val: '', lab: ''}];
+  if (!Array.isArray(s.regl)) s.regl = s.regs ? [s.regs] : [''];
+  if (s.areaC === undefined) s.areaC = !!s.area && !nitG(s.area);
+  if (s.itemC === undefined) s.itemC = !!s.item && !s.cod;
+  return s;
+}
+const svcItem = s => (s.cod ? s.cod + ' — ' : '') + (s.item || '');
+function svcRows(sv) {
+  return [['Área / grandeza', sv.area], ['Item calibrado / ensaiado', svcItem(sv)], ['Pontos / faixa', sv.pts], ['Procedimento', sv.proc], ['Tipo de instalação', INST_L[sv.inst] || sv.inst],
+    ['Técnico(s) envolvido(s)', (sv.tecs || []).filter(Boolean).join('; ')], ['Data', sv.data], ['Auditado por', sv.aud]].filter(r => r[1]);
+}
 function renderServ(p) {
-  p.innerHTML = `<div class="row" style="justify-content:space-between;margin-bottom:10px"><div><h2 style="font-size:22px">Serviços / métodos acompanhados</h2><p class="note">Registre as calibrações ou ensaios testemunhados, com fotos do arranjo, dos padrões e dos registros.</p></div><button class="btn p" id="addS">Adicionar serviço acompanhado</button></div>
-  ${A.services.map((s, i) => { const fs = FILES.filter(f => f.ctx === 'svc' && f.ref === s.id); return `<div class="card" style="margin-bottom:14px"><div class="row" style="justify-content:space-between"><h3>Serviço ${i + 1}${s.item ? ' — ' + esc(s.item) : ''}</h3><button class="btn s r" data-rs="${i}">Remover</button></div>
-   <div class="grid3" style="margin-top:10px">${SVF.map(([k, l]) => `<div><label class="f">${l}</label><input class="i" data-s="${i}" data-k="${k}" value="${esc(s[k] || '')}"></div>`).join('')}</div>
-   <label class="f" style="margin-top:8px">Observações do acompanhamento</label><textarea class="i" rows="3" data-s="${i}" data-k="obs">${esc(s.obs || '')}</textarea>
+  A.services.forEach(normSvc);
+  const opt = (v, l, sel) => `<option value="${esc(v)}" ${sel ? 'selected' : ''}>${esc(l)}</option>`;
+  const inp = (i, k, l, v, ph = '') => `<div><label class="f">${l}</label><input class="i" data-s="${i}" data-k="${k}" value="${esc(v || '')}" placeholder="${esc(ph)}"></div>`;
+  p.innerHTML = `<div class="row" style="justify-content:space-between;margin-bottom:10px"><div><h2 style="font-size:22px">Serviços / métodos acompanhados</h2><p class="note">Registre as calibrações ou ensaios testemunhados, com fotos do arranjo, dos padrões e dos registros. As listas de grandezas e serviços seguem a NIT-DICLA-012 Rev. 22.</p></div><button class="btn p" id="addS">Adicionar serviço acompanhado</button></div>
+  ${A.services.map((s, i) => {
+    const fs = FILES.filter(f => f.ctx === 'svc' && f.ref === s.id);
+    const g = s.areaC ? null : nitG(s.area); const list = g ? (NIT.s[g] || []) : [];
+    const sgs = [...new Set(list.map(x => x[2]))];
+    const areaSel = `<select class="i" data-sel="area" data-i="${i}">${opt('', '— selecione a grandeza —', !s.area && !s.areaC)}${NIT.g.map(([, n]) => opt(n, n, !s.areaC && s.area === n)).join('')}${opt('__c', 'Personalizar (digitar)…', s.areaC)}</select>`;
+    const itemSel = list.length ? `<select class="i" data-sel="item" data-i="${i}">${opt('', '— selecione o serviço —', !s.cod && !s.itemC)}${sgs.map(sg => `<optgroup label="${esc(sg || 'Serviços')}">${list.filter(x => x[2] === sg).map(([c, n]) => opt(c, c + ' — ' + n, !s.itemC && s.cod === c)).join('')}</optgroup>`).join('')}${opt('__c', 'Personalizar (digitar)…', s.itemC)}</select>` : '';
+    const instOpts = INST.includes(s.inst) || !s.inst ? INST : [...INST, s.inst];
+    return `<div class="card" style="margin-bottom:14px"><div class="row" style="justify-content:space-between"><h3>Serviço ${i + 1}${s.item ? ' — ' + esc(svcItem(s)) : ''}</h3><button class="btn s r" data-rs="${i}">Remover</button></div>
+   <div class="grid2" style="margin-top:10px">
+    <div><label class="f">Área / grandeza (NIT-DICLA-012)</label>${areaSel}${s.areaC ? `<input class="i" style="margin-top:6px" data-s="${i}" data-k="area" value="${esc(s.area || '')}" placeholder="Digite a área / grupo de serviço">` : ''}</div>
+    <div><label class="f">Item calibrado / ensaiado</label>${itemSel}${(s.itemC || !list.length) ? `<input class="i" style="margin-top:6px" data-s="${i}" data-k="item" value="${esc(s.item || '')}" placeholder="${list.length ? 'Digite o item calibrado / ensaiado' : (s.area && !s.areaC ? 'Sem lista para esta grandeza — digite o item' : 'Selecione a grandeza ou digite o item')}">` : ''}</div>
+   </div>
+   <div class="grid3" style="margin-top:10px">
+    ${inp(i, 'pts', 'Pontos / faixa calibrada', s.pts, 'Ex.: 0 °C, 100 °C e 200 °C')}
+    ${inp(i, 'proc', 'Procedimento (código e revisão)', s.proc)}
+    <div><label class="f">Tipo de instalação</label><select class="i" data-sel="inst" data-i="${i}">${instOpts.map(v => opt(v, INST_L[v] || v, s.inst === v)).join('')}</select></div>
+    ${inp(i, 'data', 'Data', s.data)}
+    ${inp(i, 'aud', 'Auditado por', s.aud)}
+   </div>
+   <div class="box" style="margin-top:12px"><div class="row" style="justify-content:space-between"><b>Técnicos envolvidos (${s.tecs.filter(Boolean).length})</b><button class="btn s" data-add="tecs" data-i="${i}">+ Adicionar técnico</button></div>
+    ${s.tecs.map((t, j) => `<div class="row" style="margin-top:6px;flex-wrap:nowrap"><input class="i" data-arr2="tecs" data-i="${i}" data-j="${j}" value="${esc(t)}" placeholder="Nome do técnico ${j + 1}"><button class="btn s r" data-rm2="tecs" data-i="${i}" data-j="${j}" title="Remover técnico">✕</button></div>`).join('')}</div>
+   <div class="box" style="margin-top:12px"><div class="row" style="justify-content:space-between"><b>Padrões / equipamentos utilizados (${s.pads.length})</b><button class="btn s" data-add="pads" data-i="${i}">+ Adicionar padrão</button></div>
+    ${s.pads.map((q, j) => `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed #d5dbe8"><div class="row" style="justify-content:space-between"><span class="small mut">Padrão ${j + 1}</span><button class="btn s r" data-rm2="pads" data-i="${i}" data-j="${j}">Remover</button></div>
+     <div class="grid3">${[['ident', 'Identificação'], ['desc', 'Descrição'], ['cert', 'Certificado de calibração'], ['val', 'Validade'], ['lab', 'Laboratório (calibração)']].map(([k, l]) => `<div><label class="f">${l}</label><input class="i" data-pad="${k}" data-i="${i}" data-j="${j}" value="${esc(q[k] || '')}"></div>`).join('')}</div></div>`).join('')}</div>
+   <div class="box" style="margin-top:12px"><div class="row" style="justify-content:space-between"><b>Registros gerados (${s.regl.filter(Boolean).length})</b><button class="btn s" data-add="regl" data-i="${i}">+ Adicionar registro</button></div>
+    ${s.regl.map((t, j) => `<div class="row" style="margin-top:6px;flex-wrap:nowrap"><input class="i" data-arr2="regl" data-i="${i}" data-j="${j}" value="${esc(t)}" placeholder="Certificado / relatório, planilha, registro de condições ambientais…"><button class="btn s r" data-rm2="regl" data-i="${i}" data-j="${j}" title="Remover registro">✕</button></div>`).join('')}</div>
+   <label class="f" style="margin-top:10px">Observações do acompanhamento</label><textarea class="i" rows="3" data-s="${i}" data-k="obs">${esc(s.obs || '')}</textarea>
    <div class="row" style="margin-top:10px"><button class="btn s p" data-sc="${s.id}">Tirar foto</button><button class="btn s" data-sa="${s.id}">Anexar arquivos</button></div>
    <div class="files">${fs.map(fileCard).join('')}</div></div>`; }).join('') || '<div class="card mut">Nenhum serviço acompanhado registrado.</div>'}`;
-  $('addS').onclick = () => { A.services.push({id: uid(), area: A.h.escopo || '', item: '', proc: '', inst: 'Permanente', tec: '', equip: '', regs: '', data: today(), aud: CFG.auditor || '', obs: ''}); save(); render(); };
+  $('addS').onclick = () => { const a0 = A.h.escopo && nitG(A.h.escopo) ? A.h.escopo : ''; A.services.push(normSvc({id: uid(), area: a0, areaC: false, item: '', cod: '', itemC: false, pts: '', proc: '', inst: 'Permanente', data: today(), aud: CFG.auditor || '', obs: ''})); save(); render(); };
   p.querySelectorAll('[data-s]').forEach(el => el.oninput = () => { A.services[+el.dataset.s][el.dataset.k] = el.value; save(); });
-  p.querySelectorAll('[data-rs]').forEach(b => b.onclick = () => confirmBox('Remover este serviço acompanhado e suas fotos?', 'Remover', async () => { const s = A.services[+b.dataset.rs]; for (const f of FILES.filter(f => f.ctx === 'svc' && f.ref === s.id)) await dbDel('files', f.id); FILES = FILES.filter(f => !(f.ctx === 'svc' && f.ref === s.id)); A.services.splice(+b.dataset.rs, 1); save(); render(); }));
+  p.querySelectorAll('[data-sel]').forEach(el => el.onchange = () => {
+    const s = A.services[+el.dataset.i], v = el.value, k = el.dataset.sel;
+    if (k === 'area') { if (v === '__c') { s.areaC = true; s.area = ''; } else { s.areaC = false; s.area = v; } s.cod = ''; s.item = ''; s.itemC = false; }
+    else if (k === 'item') { if (v === '__c') { s.itemC = true; s.cod = ''; s.item = ''; } else { s.itemC = false; s.cod = v; const g = nitG(s.area); s.item = ((NIT.s[g] || []).find(x => x[0] === v) || [, ''])[1]; } }
+    else s.inst = v;
+    save(); render();
+  });
+  p.querySelectorAll('[data-arr2]').forEach(el => el.oninput = () => { A.services[+el.dataset.i][el.dataset.arr2][+el.dataset.j] = el.value; save(); });
+  p.querySelectorAll('[data-pad]').forEach(el => el.oninput = () => { A.services[+el.dataset.i].pads[+el.dataset.j][el.dataset.pad] = el.value; save(); });
+  p.querySelectorAll('[data-add]').forEach(b => b.onclick = () => { const s = A.services[+b.dataset.i]; s[b.dataset.add].push(b.dataset.add === 'pads' ? {ident: '', desc: '', cert: '', val: '', lab: ''} : ''); save(); render(); });
+  p.querySelectorAll('[data-rm2]').forEach(b => b.onclick = () => { const s = A.services[+b.dataset.i]; s[b.dataset.rm2].splice(+b.dataset.j, 1); save(); render(); });
+  p.querySelectorAll('[data-rs]').forEach(b => b.onclick = () => confirmBox('Remover este serviço acompanhado e suas fotos?', 'Remover', async () => { const s = A.services[+b.dataset.rs]; for (const f of FILES.filter(f => f.ctx === 'svc' && f.ref === s.id)) await S.delFile(f); FILES = FILES.filter(f => !(f.ctx === 'svc' && f.ref === s.id)); A.services.splice(+b.dataset.rs, 1); save(); render(); }));
   p.querySelectorAll('[data-sc]').forEach(b => b.onclick = () => pick('cam', {ctx: 'svc', ref: b.dataset.sc}));
   p.querySelectorAll('[data-sa]').forEach(b => b.onclick = () => pick('any', {ctx: 'svc', ref: b.dataset.sa}));
   bindFileCards(p);
@@ -387,7 +603,7 @@ function reportModel(opt) {
   if (h.respSG || h.respTec || h.signat) B.push({t: 'kv', rows: [['Responsável(is) pelo sistema de gestão', h.respSG], ['Responsável(is) técnico(s)', h.respTec], ['Signatários autorizados', h.signat]].filter(r => r[1])});
   if (A.services.length) {
     B.push({t: 'h', x: '5. Serviços e métodos acompanhados'});
-    A.services.forEach((sv, i) => { B.push({t: 'h3', x: `5.${i + 1} ${sv.item || 'Serviço ' + (i + 1)}`}); B.push({t: 'kv', rows: SVF.map(([k, l]) => [l, sv[k]]).filter(r => r[1]).concat(sv.obs ? [['Observações', sv.obs]] : [])}); const im = imgsOf(FILES.filter(f => f.ctx === 'svc' && f.ref === sv.id)); if (im.length) B.push({t: 'imgs', items: im}); const ot = FILES.filter(f => f.ctx === 'svc' && f.ref === sv.id && !f.img && f.rep); if (ot.length) B.push({t: 'p', x: 'Arquivos anexos: ' + ot.map(f => f.name).join('; ')}); });
+    A.services.forEach((sv0, i) => { const sv = normSvc(JSON.parse(JSON.stringify(sv0))); B.push({t: 'h3', x: `5.${i + 1} ${svcItem(sv) || 'Serviço ' + (i + 1)}`}); B.push({t: 'kv', rows: svcRows(sv)}); const pd = sv.pads.filter(q => Object.values(q).some(Boolean)); if (pd.length) { B.push({t: 'p', x: 'Padrões / equipamentos utilizados:', b: true}); B.push({t: 'table', head: ['Identificação', 'Descrição', 'Certificado de calibração', 'Validade', 'Laboratório'], rows: pd.map(q => [q.ident, q.desc, q.cert, q.val, q.lab]), w: [16, 30, 20, 12, 22]}); } const rg = sv.regl.filter(Boolean); if (rg.length) B.push({t: 'kv', rows: [['Registros gerados', rg.join('; ')]]}); if (sv.obs) B.push({t: 'kv', rows: [['Observações', sv.obs]]}); const im = imgsOf(FILES.filter(f => f.ctx === 'svc' && f.ref === sv.id)); if (im.length) B.push({t: 'imgs', items: im}); const ot = FILES.filter(f => f.ctx === 'svc' && f.ref === sv.id && !f.img && f.rep); if (ot.length) B.push({t: 'p', x: 'Arquivos anexos: ' + ot.map(f => f.name).join('; ')}); });
   }
   B.push({t: 'h', x: '6. Participação em ensaios de proficiência (NIT-DICLA-026)'});
   B.push({t: 'table', head: ['Questão', 'Resposta'], rows: EPQ.map(([k, q]) => [q, A.ep[k] || '—']), w: [80, 20]});
@@ -425,7 +641,7 @@ async function blobToDataURL(b) { return new Promise(r => { const fr = new FileR
 async function renderReportHTML(opt, inline) {
   const B = reportModel(opt); const h = A.h; let fig = 0; let out = '';
   const logo = CFG.logo || (inline ? await blobToDataURL(await (await fetch($('hlogo').src)).blob()) : $('hlogo').src);
-  const src = async f => inline ? await blobToDataURL(f.blob) : urlOf(f);
+  const src = async f => { if (!inline) return urlOf(f); const b = await blobOf(f); return b ? await blobToDataURL(b) : ''; };
   const P = t => esc(t).replace(/\n/g, '<br>');
   for (const b of B) {
     if (b.t === 'cover') out += `<div class="rh"><img src="${logo}" alt=""><div>${esc(h.formCode || '')}<br>Relatório nº <b>${esc(h.num)}</b> ${esc(h.rev)}<br>Emissão: ${esc(h.emissao)}</div></div><h1>Relatório de Auditoria Interna</h1><p style="text-align:center;margin:0 0 6px"><b>ABNT NBR ISO/IEC 17025:2017</b> — ${esc(h.lab)}</p>`;
@@ -468,7 +684,7 @@ async function buildDocx(opt) {
   const imgRun = (f, maxW = 300, maxH = 230) => { const k = Math.min(maxW / f.w, maxH / f.h, 1); return f._buf ? new ImageRun({type: 'jpg', data: f._buf, transformation: {width: Math.round(f.w * k), height: Math.round(f.h * k)}}) : null; };
   // preload image buffers
   const need = new Set(); for (const b of B) { if (b.t === 'imgs') b.items.forEach(i => need.add(i.f)); if (b.t === 'req') b.imgs.forEach(i => need.add(i.f)); }
-  for (const f of need) f._buf = new Uint8Array(await f.blob.arrayBuffer());
+  for (const f of need) { const b = await blobOf(f); f._buf = b ? new Uint8Array(await b.arrayBuffer()) : null; }
   const imgGrid = (items, prefix) => {
     const rows = []; for (let i = 0; i < items.length; i += 2) {
       const pair = items.slice(i, i + 2);
@@ -528,9 +744,10 @@ async function renderRel(p) {
 /* ---------------- backup ---------------- */
 async function exportZip(id) {
   if (!window.JSZip) { toast('Biblioteca de compactação ainda carregando, tente de novo.'); return; }
-  const a = await dbGet('audits', id); const fs = await filesOf(id); const z = new JSZip();
-  z.file('auditoria.json', JSON.stringify({app: 'auditoria17025', v: 1, audit: a, files: fs.map(f => ({...f, blob: undefined, path: 'arquivos/' + f.id + '_' + f.name.replace(/[\\/:*?"<>|]/g, '_')}))}, null, 1));
-  for (const f of fs) z.file('arquivos/' + f.id + '_' + f.name.replace(/[\\/:*?"<>|]/g, '_'), f.blob);
+  const a = await S.getAudit(id); const fs = await S.filesOf(id); const z = new JSZip(); toast('Montando o backup…', 15000);
+  z.file('auditoria.json', JSON.stringify({app: 'auditoria17025', v: 1, audit: a, files: fs.map(f => ({...metaOf(f), assetId: undefined, url: undefined, local: undefined, path: 'arquivos/' + f.id + '_' + f.name.replace(/[\\/:*?"<>|]/g, '_')}))}, null, 1));
+  let miss = 0; for (const f of fs) { const b = await blobOf(f); if (b) z.file('arquivos/' + f.id + '_' + f.name.replace(/[\\/:*?"<>|]/g, '_'), b); else miss++; }
+  if (miss) toast(miss + ' arquivo(s) guardado(s) em outro computador ficaram fora do backup.', 6000);
   const blob = await z.generateAsync({type: 'blob'});
   await saveBlob(('Backup ' + a.h.num + ' ' + (a.h.lab || '')).replace(/[^\p{L}\p{N} ._-]/gu, ' ').replace(/\s+/g, ' ').trim() + '.zip', blob);
 }
@@ -539,9 +756,9 @@ $('fImp').onchange = async e => {
   try {
     const z = await JSZip.loadAsync(file); const meta = JSON.parse(await z.file('auditoria.json').async('string'));
     if (meta.app !== 'auditoria17025') throw new Error('não é um backup deste app');
-    const a = meta.audit; const exists = await dbGet('audits', a.id); if (exists) { a.id = uid(); a.h.num += ' (importada)'; }
-    for (const f of meta.files) { const zf = z.file(f.path); const blob = zf ? await zf.async('blob') : new Blob([]); const rec = {...f, auditId: a.id, blob: f.img ? new Blob([blob], {type: 'image/jpeg'}) : new Blob([blob], {type: f.type})}; delete rec.path; await dbPut('files', rec); }
-    await dbPut('audits', a); toast('Backup importado.'); render();
+    const a = meta.audit; const exists = await S.getAudit(a.id); if (exists) { a.id = uid(); a.h.num += ' (importada)'; }
+    for (const f of meta.files) { const zf = z.file(f.path); const blob = zf ? await zf.async('blob') : new Blob([]); const rec = {...f, auditId: a.id, blob: f.img ? new Blob([blob], {type: 'image/jpeg'}) : new Blob([blob], {type: f.type})}; delete rec.path; delete rec.assetId; delete rec.url; delete rec.local; await S.putFile(rec); }
+    await S.putAudit(a); toast('Backup importado.'); render();
   } catch (err) { toast('Não foi possível importar: ' + err.message, 6000); }
 };
 
@@ -550,11 +767,14 @@ $('app').addEventListener('click', e => { const t = e.target.closest('[data-tab]
 $('bHome').onclick = () => { save(true); view = 'home'; A = null; render(); };
 $('bCfg').onclick = () => { save(true); view = 'cfg'; render(); };
 (async () => {
-  try { await openDB(); } catch (e) { $('app').innerHTML = `<div class="card">Este navegador não permite armazenamento local (IndexedDB): ${esc(e.message)}. Abra o app no Chrome, Edge ou Safari fora da navegação anônima.</div>`; return; }
-  CFG = {...DEF_CFG, ...((await dbGet('kv', 'cfg')) || {})};
-  LIB = (await dbGet('kv', 'lib')) || {texts: {}};
+  let idbErr = null; try { await openDB(); } catch (e) { DB = null; idbErr = e; }
+  await initCloud(); cst();
+  if (!CLOUD && !DB) { $('app').innerHTML = `<div class="card">Este navegador não permite armazenamento local (IndexedDB): ${esc(idbErr && idbErr.message)}. Abra o app no Chrome, Edge ou Safari fora da navegação anônima.</div>`; return; }
+  try { CFG = {...DEF_CFG, ...((await S.getKV('cfg')) || {})}; LIB = (await S.getKV('lib')) || {texts: {}}; LIB.texts ||= {}; }
+  catch (e) { CFG = {...DEF_CFG}; LIB = {texts: {}}; toast('Não foi possível ler as configurações: ' + errTxt(e), 6000); }
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
   render();
 })();
-window.addEventListener('beforeunload', () => { if (A) dbPut('audits', A); });
+window.addEventListener('beforeunload', e => { if (A) save(true); if (pend) { e.preventDefault(); e.returnValue = ''; } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && A) save(true); });
 })();

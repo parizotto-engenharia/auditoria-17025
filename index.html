@@ -61,11 +61,13 @@ input.i:focus,select.i:focus,textarea.i:focus{border-color:var(--navy);outline:n
 .st-C{background:var(--C);border-color:var(--C)}.st-NC{background:var(--NC);border-color:var(--NC)}.st-OBS{background:var(--OBS);border-color:var(--OBS)}.st-OM{background:var(--OM);border-color:var(--OM)}.st-NA{background:var(--NA);border-color:var(--NA)}
 dialog{border:0;border-radius:14px;padding:20px;max-width:min(560px,92vw);background:var(--bg);color:var(--ink);box-shadow:0 20px 60px rgba(0,0,0,.35)}
 dialog::backdrop{background:rgba(10,20,50,.45)}
+.cst{font-size:12px;font-weight:700;padding:5px 11px;border-radius:999px;white-space:nowrap;background:#e8eefb;color:#0b2a6f;border:1px solid #c9d5f0}.cst:empty{display:none}.cst[data-s=ok]{background:#e4f5ea;color:#17663a;border-color:#b5dfc3}.cst[data-s=sav]{background:#fff4dc;color:#7a5400;border-color:#f0d9a0}.cst[data-s=err]{background:#fde8e8;color:#a11;border-color:#f1b5b5}
 .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--navy);color:#fff;padding:10px 18px;border-radius:10px;font-weight:700;z-index:50;display:none;max-width:90vw}
 </style>
 <header class="top">
  <img id="hlogo" src="logo.webp" alt="Parizotto Engenharia">
  <div class="tt"><h1>Auditoria Interna — ABNT NBR ISO/IEC 17025:2017</h1><div class="sub" id="hsub">Checklist, evidências, apontamentos e relatório</div></div>
+ <span class="cst" id="cst" data-s="loc"></span>
  <button class="btn" id="bHome">Minhas auditorias</button>
  <button class="btn" id="bCfg">Configurações</button>
 </header>
@@ -171,6 +173,7 @@ table.t th{background:var(--card);color:var(--nv);font-size:14px}
 @media print{header.top,.tabs,.noprint,.toast{display:none!important}main{padding:0;max-width:none}.rep{box-shadow:none;padding:0;max-width:none}body{background:#fff}}
 </style>
 
+<script src="nit12.js" defer></script>
 <script src="req.js"></script>
 <script src="jszip.min.js" defer></script>
 <script src="docx.js" defer></script>
@@ -178,5 +181,6 @@ table.t th{background:var(--card);color:var(--nv);font-size:14px}
 <script>
 if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){window.addEventListener('load',()=>{navigator.serviceWorker.register('sw.js').catch(()=>{})})}
 </script>
+
 </body>
 </html>
